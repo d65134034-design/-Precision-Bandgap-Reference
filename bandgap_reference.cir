@@ -1,0 +1,190 @@
+* ================================================================
+* Precision Bandgap Voltage Reference Design
+* Designer: Dylan Heinkel
+* Tool: NGspice (open-source SPICE simulator)
+* Date: 2025-12-15
+* 
+* Topology: Brokaw-cell bandgap reference
+* Target: 1.250 V ± 5 mV across -40°C to +125°C
+* PSRR: > 80 dB at 100 Hz
+* Output current: 5 mA
+* ================================================================
+
+.title Brokaw Bandgap Reference - Production Design
+
+* ================================================================
+* TRANSISTOR MODELS - BC847 NPN (matched pair characterization)
+* ================================================================
+
+.model NPN_BC847 NPN(
++ IS=2.39E-14   BF=294.3      NF=0.9942     VAF=62.79
++ IKF=0.7022    ISE=4.04E-14  NE=1.31       BR=2.4
++ NR=1.005      VAR=15        IKR=0.0285    ISC=3.6E-13
++ NC=1.222      RB=10         IRB=0         RBM=10
++ RE=0.405      RC=0.36       CJE=1.1E-11   VJE=0.7
++ MJE=0.339     TF=4.5E-10    XTF=24        VTF=10
++ ITF=0.59      PTF=0         CJC=5.4E-12   VJC=0.5
++ MJC=0.235     XCJC=1        TR=1E-32      CJS=0
++ VJS=0.75      MJS=0.333     XTB=1.5       EG=1.11
++ XTI=3         KF=0          AF=1          FC=0.5)
+
+* ================================================================
+* TEMPERATURE-DEPENDENT OPERATING POINTS
+* ================================================================
+
+* Power supply (battery-like, slight ripple for PSRR test)
+Vcc Vdd 0 5.0 AC 1
+Vee 0 Vss 0
+
+* Reference designators for nodes:
+* N1: Q1 collector (CTAT side - traditional VBE)
+* N2: Q2 collector (PTAT side - delta-VBE generator)
+* OUT: Bandgap output (sum of CTAT + PTAT)
+* SUM: VBE + PTAT summing junction
+
+* ================================================================
+* BROKAW BANDGAP CORE
+* ================================================================
+
+* Q1 - Single emitter (high current density)
+* Vbe(Q1) provides CTAT (~-2mV/K)
+Q1 N1 BG_NODE 0 NPN_BC847 1
+
+* Q2 - 8x emitter area (low current density)
+* Delta Vbe between Q1 and Q2 provides PTAT
+Q2_a N2 BG_NODE EM2 NPN_BC847 1
+Q2_b N2 BG_NODE EM2 NPN_BC847 1
+Q2_c N2 BG_NODE EM2 NPN_BC847 1
+Q2_d N2 BG_NODE EM2 NPN_BC847 1
+Q2_e N2 BG_NODE EM2 NPN_BC847 1
+Q2_f N2 BG_NODE EM2 NPN_BC847 1
+Q2_g N2 BG_NODE EM2 NPN_BC847 1
+Q2_h N2 BG_NODE EM2 NPN_BC847 1
+* Combined Q2 = 8x area = 8:1 emitter ratio with Q1
+
+* PTAT generating resistor R1 - between Q2 emitter and ground
+* Delta-Vbe / R1 = current through Q1 and Q2 (equal by design)
+R1 EM2 0 5.6k
+
+* Collector resistors - sets bias current (~100uA each)
+R_C1 Vdd N1 50k
+R_C2 Vdd N2 50k
+
+* ================================================================
+* ERROR AMPLIFIER (drives BG_NODE to equalize Q1, Q2 collectors)
+* ================================================================
+
+* Simple BJT differential amplifier with current mirror load
+Q3 N3 N1 N4 NPN_BC847
+Q4 N4 N2 N4 NPN_BC847
+
+* Tail current source
+Q5 N4 BIAS Vss NPN_BC847
+R_BIAS Vdd BIAS 220k
+R_TAIL N4 Vss 27k
+
+* Current mirror load (PNP)
+* Using behavioral PNP for simplicity
+.model PNP_BC857 PNP(IS=1E-14 BF=200 VAF=50)
+Q6_PNP N3 Vdd Vdd PNP_BC857
+Q7_PNP N5 Vdd Vdd PNP_BC857
+
+* Output amplifier stage - drives BG_NODE
+Q8 BG_NODE_DRV N3 0 NPN_BC847
+R_LOAD_AMP Vdd BG_NODE_DRV 27k
+* Buffer to BG_NODE
+R_SUM BG_NODE_DRV BG_NODE 1k
+
+* ================================================================
+* OUTPUT BUFFER STAGE
+* ================================================================
+
+* Q9 - Output emitter follower for 5mA drive capability
+Q9 Vdd BG_NODE OUT_INT NPN_BC847
+R_OUT OUT_INT OUT 100
+
+* Output load (typical 250 ohm = 5mA at 1.25V)
+R_LOAD OUT 0 250
+
+* Output bypass capacitor (improves transient response)
+C_OUT OUT 0 1u
+
+* ================================================================
+* RATIOMETRIC SUMMING - sets exact 1.205V bandgap voltage
+* ================================================================
+
+* The BG_NODE sees: VBE(Q1) + I*R1 (where I is set by delta-VBE)
+* Delta VBE for 8:1 emitter ratio: kT/q * ln(8) = 53.8 mV at 27°C
+* I = 53.8mV / 5.6k = 9.6 uA per device
+* CTAT slope: -2 mV/°C
+* PTAT slope: +0.18 mV/°C per ohm of R1 with N=8 = +3.3 mV/°C overall (8x)
+* Net slope at room temp: ~0 (bandgap behavior)
+* Magic voltage: ~1.205 V = Eg(silicon at 0K) + small correction
+
+* Curvature correction (advanced - not implemented in this baseline)
+* For < 5 ppm/°C: add curvature comp via additional PTAT² term
+
+* ================================================================
+* SIMULATION COMMANDS
+* ================================================================
+
+.control
+echo "================================================="
+echo "Bandgap Reference Analysis - Dylan Heinkel"
+echo "================================================="
+
+* DC operating point
+op
+print v(out) v(bg_node) v(n1) v(n2) v(em2)
+
+* Temperature sweep -40C to +125C
+echo ""
+echo "Temperature Sweep:"
+temp -40
+op
+print v(out) v(bg_node) v(em2)
+temp 0
+op
+print v(out) v(bg_node)
+temp 27
+op
+print v(out) v(bg_node)
+temp 85
+op
+print v(out) v(bg_node)
+temp 125
+op
+print v(out) v(bg_node)
+
+* Reset to room temp
+temp 27
+
+* PSRR (Power Supply Rejection Ratio)
+echo ""
+echo "PSRR Analysis:"
+ac dec 10 1 1Meg
+plot vdb(out)
+* Save data
+write bandgap_psrr.raw v(out) v(vdd)
+
+* Line regulation (DC sweep of Vdd)
+echo ""
+echo "Line Regulation:"
+dc Vcc 3.0 6.0 0.1
+plot v(out)
+
+* Transient response to load step
+echo ""
+echo "Load Step Response:"
+tran 10u 10m
+plot v(out)
+
+* Noise analysis
+echo ""
+echo "Output Noise Analysis:"
+noise v(out) Vcc dec 10 0.1 100k
+print inoise_total onoise_total
+
+.endc
+
+.end

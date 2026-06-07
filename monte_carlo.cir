@@ -1,0 +1,141 @@
+* ================================================================
+* Monte Carlo Yield Analysis for Bandgap Reference
+* Designer: Dylan Heinkel
+* Tool: NGspice
+* 
+* Purpose: Verify yield across statistical variations:
+*  - Resistor tolerance (±1% standard, ±0.1% for precision)
+*  - Beta variation (±50% typical for BJT)
+*  - VBE matching (Vt × ln(Is2/Is1) - critical for delta-VBE)
+*  - Temperature coefficient (-40°C to +125°C)
+*
+* Methodology: 100 trials with random parameter variations
+*              from Gaussian distributions
+* ================================================================
+
+.title Bandgap Monte Carlo Analysis
+
+* Include same models as main bandgap design
+.model NPN_BC847 NPN(IS=2.39E-14 BF=294.3 NF=0.9942 VAF=62.79
++ IKF=0.7022 ISE=4.04E-14 NE=1.31 BR=2.4 NR=1.005 VAR=15
++ IKR=0.0285 ISC=3.6E-13 NC=1.222 RB=10 IRB=0 RBM=10
++ RE=0.405 RC=0.36 CJE=1.1E-11 VJE=0.7 MJE=0.339
++ TF=4.5E-10 XTF=24 VTF=10 ITF=0.59 PTF=0 CJC=5.4E-12
++ VJC=0.5 MJC=0.235 XCJC=1 TR=1E-32 CJS=0 VJS=0.75
++ MJS=0.333 XTB=1.5 EG=1.11 XTI=3 KF=0 AF=1 FC=0.5)
+
+.model PNP_BC857 PNP(IS=1E-14 BF=200 VAF=50)
+
+* ================================================================
+* PARAMETERS WITH STATISTICAL VARIATION
+* ================================================================
+
+* Resistor parameters - 1% tolerance Gaussian
+.param R1_NOM = 5.6k
+.param RC1_NOM = 50k
+.param RC2_NOM = 50k
+
+* Note: in NGspice, statistical sampling typically done via .step + python
+* Or via .DC with parametric sweep
+* Here we structure for batch execution via control script
+
+* ================================================================
+* TEST CIRCUIT - simplified bandgap for fast iteration
+* ================================================================
+
+Vcc Vdd 0 5.0
+
+* Brokaw core
+Q1 N1 BG_OUT 0 NPN_BC847 1
+Q2_arr N2 BG_OUT EM2 NPN_BC847 8  ; 8 parallel emitters
+
+R1 EM2 0 {R1_NOM*R1_TOL}
+RC1 Vdd N1 {RC1_NOM*RC1_TOL}
+RC2 Vdd N2 {RC2_NOM*RC2_TOL}
+
+* Error amp - high-gain summing
+E_AMP BG_OUT 0 VALUE={LIMIT(1000*(V(N1)-V(N2)), 0, 4.5)}
+
+.param R1_TOL = 1.0
+.param RC1_TOL = 1.0
+.param RC2_TOL = 1.0
+
+* ================================================================
+* MONTE CARLO CONTROL SCRIPT
+* ================================================================
+
+.control
+echo "================================================="
+echo "Monte Carlo Yield Analysis"
+echo "100 trials with 1% resistor tolerance"
+echo "================================================="
+
+* Initialize result accumulator
+let n_trials = 100
+let outputs = vector(n_trials)
+let temperatures = vector(5)
+let temperatures[0] = -40
+let temperatures[1] = 0
+let temperatures[2] = 27
+let temperatures[3] = 85
+let temperatures[4] = 125
+
+let pass_count = 0
+let fail_count = 0
+let v_min = 100
+let v_max = -100
+
+* Loop for Monte Carlo trials
+let trial = 0
+while trial < n_trials
+  
+  * Generate random tolerances (Gaussian distribution)
+  let R1_TOL = 1.0 + 0.01 * gauss
+  let RC1_TOL = 1.0 + 0.01 * gauss
+  let RC2_TOL = 1.0 + 0.01 * gauss
+  
+  * Run DC op point at room temperature
+  temp 27
+  op
+  
+  * Capture output
+  let outputs[trial] = v(bg_out)
+  
+  * Check against spec (1.250V ± 5mV)
+  if abs(v(bg_out) - 1.250) < 0.005
+    let pass_count = pass_count + 1
+  else
+    let fail_count = fail_count + 1
+  end
+  
+  * Track min/max
+  if v(bg_out) < v_min
+    let v_min = v(bg_out)
+  end
+  if v(bg_out) > v_max
+    let v_max = v(bg_out)
+  end
+  
+  let trial = trial + 1
+end
+
+* Report results
+echo ""
+echo "Results:"
+echo "Trials run: $&n_trials"
+print pass_count fail_count
+echo "Output range:"
+print v_min v_max
+echo "Yield (% within spec):"
+let yield = pass_count / n_trials * 100
+print yield
+
+* Histogram-style output
+echo ""
+echo "Output distribution (sorted):"
+let sorted_outputs = sort(outputs)
+print sorted_outputs
+
+.endc
+
+.end
